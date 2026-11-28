@@ -46,7 +46,9 @@ O receptor cria `app/servico/app.log/<geracao>.bin` sob `Receiver__BackupRoot`. 
 
 Um offset inválido retorna `400`. Um offset acima do tamanho observado retorna `409`. Uma geração desconhecida retorna `404` e uma geração reconhecida que perdeu disponibilidade retorna `410`.
 
-O intervalo de verificação padrão é de 500 ms em cada instância. Ajuste-o com `Source__PollIntervalMilliseconds` e `Receiver__PollIntervalMilliseconds`. O receptor acompanha até 64 gerações ativas em paralelo por padrão, além de uma vaga para transferir gerações encerradas. Se o catálogo exceder esse limite, ajuste `Receiver__MaxConcurrentStreams`.
+A origem usa `FileSystemWatcher` para verificar os arquivos quando recebe notificações do Windows. Os streams que aguardam uma geração são sinalizados assim que ela cresce ou muda de estado. Uma verificação de segurança a cada 2 segundos cobre notificações perdidas e diretórios indisponíveis. Ajuste esse intervalo com `Source__PollIntervalMilliseconds`.
+
+O receptor atualiza o catálogo a cada 500 ms por padrão, configurável em `Receiver__PollIntervalMilliseconds`. Ele acompanha até 64 gerações ativas em paralelo, além de uma vaga para transferir gerações encerradas. Se o catálogo exceder esse limite, ajuste `Receiver__MaxConcurrentStreams`.
 
 O endpoint de desenvolvimento usa HTTP/2 sem TLS em `127.0.0.1:5080`. Para conectar duas máquinas, configure os endpoints do Kestrel na origem:
 
@@ -57,7 +59,7 @@ Kestrel__Endpoints__Replication__Certificate__Path=<caminho para o certificado P
 Kestrel__Endpoints__Replication__Certificate__Password=<segredo>
 ```
 
-Use em `Receiver__BaseUrl` um endereço HTTPS cujo nome corresponda ao certificado confiável no receptor. Configure o mesmo token em `Source__BearerToken` e `Receiver__BearerToken`. Use credenciais gerenciadas pelo ambiente de execução. Com proxy, configure HTTP/2 até o Kestrel e verifique o buffering e os timeouts de respostas persistentes.
+Use em `Receiver__BaseUrl` um endereço HTTPS cujo nome corresponda ao certificado confiável no receptor. Guarde a senha do PFX entre os segredos do ambiente de execução. Qualquer cliente que consiga alcançar o endpoint pode consultar o catálogo e ler os arquivos configurados. Com proxy, configure HTTP/2 até o Kestrel e verifique o buffering e os timeouts de respostas persistentes.
 
 ## Testar
 
@@ -72,5 +74,5 @@ A suíte executa cenários de integração com processos locais e retorna códig
 
 - A origem abre os arquivos somente para leitura, permitindo leitura, escrita e exclusão compartilhadas. Se o produtor negar compartilhamento de leitura, o arquivo fica pendente até ficar acessível. Um produtor que requer acesso exclusivo também pode ter de aguardar o leitor liberar o handle.
 - O acompanhamento cobre arquivos que crescem por acréscimo. Bytes ainda retidos em buffers privados do produtor só aparecem quando se tornam visíveis no sistema de arquivos. Reescritas de bytes antigos, inclusive truncamentos seguidos de recrescimento entre observações, podem passar despercebidas.
-- Quando o arquivo é renomeado, a origem acompanha o handle antigo até um período sem crescimento de 500 ms, configurado por `Source__RotationQuietMilliseconds`. Depois, mantém a geração disponível no mesmo processo por até 600 segundos, com limite de oito gerações anteriores por arquivo. Ajuste esses limites com `Source__RetiredGenerationRetentionSeconds` e `Source__MaxRetiredGenerationsPerFile`.
+- Quando o arquivo é renomeado, a origem acompanha o handle antigo e finaliza a geração na primeira verificação após pelo menos 500 ms sem crescimento observado. Ajuste esse período com `Source__RotationQuietMilliseconds`. Depois, a geração fica disponível no mesmo processo por até 600 segundos, com limite de oito gerações anteriores por arquivo. Ajuste esses limites com `Source__RetiredGenerationRetentionSeconds` e `Source__MaxRetiredGenerationsPerFile`.
 - Use `Source__StateDirectory` para preservar as identidades das gerações atuais após um reinício da origem. O padrão é `.logstreaming-source` sob o diretório de execução. Gerações já rotacionadas dependem do processo que as identificou. Um arquivo que desapareceu ou foi substituído durante a parada pode deixar bytes pendentes irrecuperáveis nesta versão.

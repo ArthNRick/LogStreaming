@@ -27,6 +27,8 @@ internal sealed class TrackedSourceFile : IDisposable
         _saved = store.Read(file.Id);
     }
 
+    public string FullPath => _path;
+
     public void Refresh(DateTimeOffset now)
     {
         lock (_gate)

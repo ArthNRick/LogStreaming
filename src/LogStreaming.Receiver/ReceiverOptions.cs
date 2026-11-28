@@ -2,7 +2,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace LogStreaming.Receiver;
 
-internal sealed record ReceiverOptions(Uri BaseUrl, string BackupRoot, string? BearerToken,
+internal sealed record ReceiverOptions(Uri BaseUrl, string BackupRoot,
     TimeSpan PollInterval, int MaxConcurrentStreams)
 {
     public static ReceiverOptions Load(IConfiguration configuration)
@@ -34,13 +34,7 @@ internal sealed record ReceiverOptions(Uri BaseUrl, string BackupRoot, string? B
             throw new InvalidOperationException("Receiver:MaxConcurrentStreams must be between 1 and 1024.");
         }
 
-        var bearerToken = section["BearerToken"];
-        if (bearerToken is not null && string.IsNullOrWhiteSpace(bearerToken))
-        {
-            throw new InvalidOperationException("Receiver:BearerToken must be nonempty when configured.");
-        }
-
-        return new ReceiverOptions(baseUrl, Path.GetFullPath(backupRoot), bearerToken,
+        return new ReceiverOptions(baseUrl, Path.GetFullPath(backupRoot),
             TimeSpan.FromMilliseconds(pollInterval), maxConcurrentStreams);
     }
 }

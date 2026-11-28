@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
-using System.Net.Http.Headers;
 
 internal sealed class TestDirectory : IDisposable
 {
@@ -56,7 +55,6 @@ internal sealed class ChildProcess : IAsyncDisposable
     public static ChildProcess StartSource(
         string workingDirectory,
         IReadOnlyList<SourceFile> files,
-        string? token = null,
         Dictionary<string, string>? extraSettings = null)
     {
         var settings = new Dictionary<string, string>
@@ -75,11 +73,6 @@ internal sealed class ChildProcess : IAsyncDisposable
             settings[$"Source__Files__{i}__RelativePath"] = files[i].RelativePath;
         }
 
-        if (token is not null)
-        {
-            settings["Source__BearerToken"] = token;
-        }
-
         if (extraSettings is not null)
         {
             foreach (var (key, value) in extraSettings)
@@ -91,7 +84,7 @@ internal sealed class ChildProcess : IAsyncDisposable
         return new ChildProcess("Source", workingDirectory, settings);
     }
 
-    public static ChildProcess StartReceiver(string workingDirectory, Uri baseAddress, string backupRoot, string? token = null)
+    public static ChildProcess StartReceiver(string workingDirectory, Uri baseAddress, string backupRoot)
     {
         var settings = new Dictionary<string, string>
         {
@@ -99,11 +92,6 @@ internal sealed class ChildProcess : IAsyncDisposable
             ["Receiver__BackupRoot"] = backupRoot,
             ["Receiver__PollIntervalMilliseconds"] = "30"
         };
-        if (token is not null)
-        {
-            settings["Receiver__BearerToken"] = token;
-        }
-
         return new ChildProcess("Receiver", workingDirectory, settings);
     }
 
@@ -179,19 +167,10 @@ internal sealed class ChildProcess : IAsyncDisposable
 
 internal static class TestHttp
 {
-    public static HttpClient CreateClient(Uri address, string? token = null)
+    public static HttpClient CreateClient(Uri address) => new()
     {
-        var client = new HttpClient
-        {
-            BaseAddress = address,
-            DefaultRequestVersion = HttpVersion.Version20,
-            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact
-        };
-        if (token is not null)
-        {
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        }
-
-        return client;
-    }
+        BaseAddress = address,
+        DefaultRequestVersion = HttpVersion.Version20,
+        DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact
+    };
 }

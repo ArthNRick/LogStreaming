@@ -11,13 +11,15 @@ using Microsoft.Extensions.Logging;
 
 var tests = new (string Name, Func<CancellationToken, Task> Run)[]
 {
-    ("Source streams bytes from a shared open file and validates offsets and authorization", StreamOpenFileAsync),
+    ("Source streams bytes from a shared open file and validates offsets", StreamOpenFileAsync),
+    ("Source file notifications wake every waiting stream before the next poll", StreamFromNotificationAsync),
+    ("Source polling discovers a file whose directory could not be watched at startup", DiscoverUnwatchedFileAsync),
     ("Source retries an exclusively locked file after the writer releases it", WaitForExclusiveWriterAsync),
     ("Source rotates generations, drains the renamed file, and detects truncation", RotateAndTruncateAsync),
     ("Receiver replicates multiple files live and recovers durable offsets after both processes restart", ResumeReplicationAsync),
     ("Receiver resumes an interrupted HTTP/2 response at its last durable offset", ResumeInterruptedResponseAsync),
     ("Receiver rejects unsafe paths and continues replicating valid entries", RejectUnsafePathsAsync),
-    ("TLS HTTP/2 with bearer authentication", TlsSmokeTest.RunAsync)
+    ("Source serves HTTP/2 over TLS without client credentials", TlsSmokeTest.RunAsync)
 };
 
 int failures = 0;
@@ -41,20 +43,14 @@ return failures == 0 ? 0 : 1;
 
 static async Task StreamOpenFileAsync(CancellationToken token)
 {
-    const string bearer = "logstreaming-integration-token";
     using var folder = new TestDirectory();
     var file = new SourceFile("live", Path.Combine(folder.Root, "source.log"), "apps/service/source.log");
     await using var writer = OpenSharedWriter(file.Path);
-    await using var source = ChildProcess.StartSource(folder.Root, [file], bearer);
-    Uri address = await source.GetAddressAsync(token);
-    using var unauthorized = TestHttp.CreateClient(address);
-    using var wrongToken = TestHttp.CreateClient(address, "incorrect-token");
-    using var client = TestHttp.CreateClient(address, bearer);
+    await using var source = ChildProcess.StartSource(folder.Root, [file]);
+    using var client = TestHttp.CreateClient(await source.GetAddressAsync(token));
 
-    await ExpectStatusAsync(unauthorized, "/files", HttpStatusCode.Unauthorized, token);
     var entry = await WaitForEntryAsync(client, entry => entry.Id == file.Id, token);
     Check(entry.IsActive && entry.RelativePath == file.RelativePath, "Catalog lost the active file's relative path.");
-    await ExpectStatusAsync(wrongToken, StreamUrl(entry, 0), HttpStatusCode.Unauthorized, token);
     await ExpectStatusAsync(client, StreamUrl(entry, -1), HttpStatusCode.BadRequest, token);
     await ExpectStatusAsync(client, StreamUrl(entry, 1), HttpStatusCode.Conflict, token);
     await ExpectStatusAsync(client, StreamUrl(entry with { Generation = "unknown" }, 0), HttpStatusCode.NotFound, token);
@@ -76,6 +72,63 @@ static async Task StreamOpenFileAsync(CancellationToken token)
     resumed.EnsureSuccessStatusCode();
     await using var resumedBody = await resumed.Content.ReadAsStreamAsync(token);
     await ExpectBytesAsync(resumedBody, second, token);
+}
+
+static async Task StreamFromNotificationAsync(CancellationToken token)
+{
+    using var folder = new TestDirectory();
+    var file = new SourceFile("notify", Path.Combine(folder.Root, "notify.log"), "apps/notify.log");
+    await using var writer = OpenSharedWriter(file.Path);
+    await using var source = ChildProcess.StartSource(folder.Root, [file], extraSettings: new()
+    {
+        ["Source__PollIntervalMilliseconds"] = "60000"
+    });
+    using var client = TestHttp.CreateClient(await source.GetAddressAsync(token));
+    var entry = await WaitForEntryAsync(client, entry => entry.Id == file.Id, token);
+
+    using var first = await client.GetAsync(StreamUrl(entry, 0), HttpCompletionOption.ResponseHeadersRead, token);
+    using var second = await client.GetAsync(StreamUrl(entry, 0), HttpCompletionOption.ResponseHeadersRead, token);
+    first.EnsureSuccessStatusCode();
+    second.EnsureSuccessStatusCode();
+    await using var firstBody = await first.Content.ReadAsStreamAsync(token);
+    await using var secondBody = await second.Content.ReadAsStreamAsync(token);
+
+    using var beforePoll = CancellationTokenSource.CreateLinkedTokenSource(token);
+    beforePoll.CancelAfter(TimeSpan.FromSeconds(8));
+    byte[][] appends = [[10, 0, 255], [21, 11, 90, 42]];
+    foreach (var payload in appends)
+    {
+        var firstRead = ExpectBytesAsync(firstBody, payload, beforePoll.Token);
+        var secondRead = ExpectBytesAsync(secondBody, payload, beforePoll.Token);
+        await writer.WriteAsync(payload, beforePoll.Token);
+        writer.Flush(flushToDisk: true);
+        await Task.WhenAll(firstRead, secondRead);
+    }
+}
+
+static async Task DiscoverUnwatchedFileAsync(CancellationToken token)
+{
+    using var folder = new TestDirectory();
+    var existing = new SourceFile("existing", Path.Combine(folder.Root, "existing.log"), "existing.log");
+    var lateDirectory = Path.Combine(folder.Root, "late");
+    var late = new SourceFile("late", Path.Combine(lateDirectory, "source.log"), "late/source.log");
+    await File.WriteAllBytesAsync(existing.Path, [], token);
+
+    await using var source = ChildProcess.StartSource(folder.Root, [existing, late], extraSettings: new()
+    {
+        ["Source__PollIntervalMilliseconds"] = "500"
+    });
+    using var client = TestHttp.CreateClient(await source.GetAddressAsync(token));
+    await WaitForEntryAsync(client, entry => entry.Id == existing.Id, token);
+
+    byte[] payload = [0, 91, 255, 20];
+    Directory.CreateDirectory(lateDirectory);
+    await File.WriteAllBytesAsync(late.Path, payload, token);
+    var entry = await WaitForEntryAsync(client, entry => entry.Id == late.Id, token);
+    using var response = await client.GetAsync(StreamUrl(entry, 0), HttpCompletionOption.ResponseHeadersRead, token);
+    response.EnsureSuccessStatusCode();
+    await using var body = await response.Content.ReadAsStreamAsync(token);
+    await ExpectBytesAsync(body, payload, token);
 }
 
 static async Task RotateAndTruncateAsync(CancellationToken token)
@@ -157,7 +210,6 @@ static async Task WaitForExclusiveWriterAsync(CancellationToken token)
 
 static async Task ResumeReplicationAsync(CancellationToken token)
 {
-    const string bearer = "logstreaming-integration-token";
     using var folder = new TestDirectory();
     string backup = Path.Combine(folder.Root, "backup");
     SourceFile[] files =
@@ -178,13 +230,13 @@ static async Task ResumeReplicationAsync(CancellationToken token)
     await using var firstWriter = OpenSharedWriter(files[0].Path);
     await using var secondWriter = OpenSharedWriter(files[1].Path);
     await AppendAsync(firstWriter, initial, token);
-    await using (var source = ChildProcess.StartSource(folder.Root, files, bearer))
+    await using (var source = ChildProcess.StartSource(folder.Root, files))
     {
         Uri address = await source.GetAddressAsync(token);
-        using var client = TestHttp.CreateClient(address, bearer);
+        using var client = TestHttp.CreateClient(address);
         first = await WaitForEntryAsync(client, entry => entry.Id == files[0].Id, token);
         second = await WaitForEntryAsync(client, entry => entry.Id == files[1].Id, token);
-        await using var receiver = ChildProcess.StartReceiver(folder.Root, address, backup, bearer);
+        await using var receiver = ChildProcess.StartReceiver(folder.Root, address, backup);
         await WaitForBackupAsync(receiver, backup, first, initial, token);
 
         await AppendAsync(firstWriter, addedLive, token);
@@ -200,13 +252,13 @@ static async Task ResumeReplicationAsync(CancellationToken token)
     }
 
     await AppendAsync(firstWriter, addedWhileOffline, token);
-    await using var restartedSource = ChildProcess.StartSource(folder.Root, files, bearer);
+    await using var restartedSource = ChildProcess.StartSource(folder.Root, files);
     Uri restartedAddress = await restartedSource.GetAddressAsync(token);
-    using var restartedClient = TestHttp.CreateClient(restartedAddress, bearer);
+    using var restartedClient = TestHttp.CreateClient(restartedAddress);
     var restartedFirst = await WaitForEntryAsync(restartedClient, entry => entry.Id == first.Id && entry.IsActive, token);
     Check(first.Generation == restartedFirst.Generation, "Restart changed the generation of the same file.");
 
-    await using var restartedReceiver = ChildProcess.StartReceiver(folder.Root, restartedAddress, backup, bearer);
+    await using var restartedReceiver = ChildProcess.StartReceiver(folder.Root, restartedAddress, backup);
     await WaitForBackupAsync(restartedReceiver, backup, first, [.. firstLiveBytes, .. addedWhileOffline], token);
     await WaitForBackupAsync(restartedReceiver, backup, second, secondLiveBytes, token);
     Check(Directory.GetFiles(backup, "*.bin", SearchOption.AllDirectories).Length == 2, "Restart created duplicate backup files.");

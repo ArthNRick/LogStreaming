@@ -5,12 +5,11 @@ namespace LogStreaming.Source;
 internal sealed class SourceSettings
 {
     public SourceFileSettings[] Files { get; init; } = [];
-    public int PollIntervalMilliseconds { get; init; } = 500;
+    public int PollIntervalMilliseconds { get; init; } = 2_000;
     public int RotationQuietMilliseconds { get; init; } = 500;
     public int RetiredGenerationRetentionSeconds { get; init; } = 600;
     public int MaxRetiredGenerationsPerFile { get; init; } = 8;
     public string StateDirectory { get; init; } = ".logstreaming-source";
-    public string? BearerToken { get; init; }
 
     public static SourceSettings Load(IConfiguration configuration)
     {
@@ -26,10 +25,9 @@ internal sealed class SourceSettings
             throw new InvalidOperationException("Invalid polling interval or retired generation limits in Source configuration.");
         }
 
-        if (string.IsNullOrWhiteSpace(settings.StateDirectory) ||
-            (settings.BearerToken is not null && string.IsNullOrWhiteSpace(settings.BearerToken)))
+        if (string.IsNullOrWhiteSpace(settings.StateDirectory))
         {
-            throw new InvalidOperationException("Source state directory and configured bearer token must be nonempty.");
+            throw new InvalidOperationException("Source:StateDirectory must be nonempty.");
         }
 
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

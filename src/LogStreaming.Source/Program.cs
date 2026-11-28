@@ -1,7 +1,5 @@
 using System.Buffers;
 using System.Net;
-using System.Security.Cryptography;
-using System.Text;
 using LogStreaming.Source;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 
@@ -21,23 +19,13 @@ if (string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
     builder.WebHost.UseUrls("http://127.0.0.1:5080");
 
 var app = builder.Build();
-var expectedAuthorization = settings.BearerToken is null ? null : Encoding.UTF8.GetBytes($"Bearer {settings.BearerToken}");
 
 app.Use(async (context, next) =>
 {
-    var isLoopback = IsLoopback(context.Connection.LocalIpAddress) && IsLoopback(context.Connection.RemoteIpAddress);
-    if (!isLoopback && (!context.Request.IsHttps || expectedAuthorization is null))
+    if (!context.Request.IsHttps &&
+        (!IsLoopback(context.Connection.LocalIpAddress) || !IsLoopback(context.Connection.RemoteIpAddress)))
     {
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
-        return;
-    }
-
-    if (expectedAuthorization is not null &&
-        (!context.Request.Headers.TryGetValue("Authorization", out var auth) || auth.Count != 1 ||
-         !CryptographicOperations.FixedTimeEquals(expectedAuthorization, Encoding.UTF8.GetBytes(auth.ToString()))))
-    {
-        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-        context.Response.Headers.WWWAuthenticate = "Bearer";
         return;
     }
 
@@ -56,7 +44,7 @@ static bool IsLoopback(IPAddress? address) => address is not null &&
     IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address);
 
 static async Task StreamFileAsync(HttpContext context, string id, string generation, SourceCatalog source,
-    SourceSettings settings, IHostApplicationLifetime lifetime, ILogger<SourceCatalog> logger, long offset = 0)
+    IHostApplicationLifetime lifetime, ILogger<SourceCatalog> logger, long offset = 0)
 {
     if (offset < 0)
     {
@@ -72,7 +60,6 @@ static async Task StreamFileAsync(HttpContext context, string id, string generat
     using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted,
         lifetime.ApplicationStopping);
     var token = cancellation.Token;
-    var delay = TimeSpan.FromMilliseconds(settings.PollIntervalMilliseconds);
     const int chunkSize = 64 * 1024;
     var buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
     try
@@ -99,22 +86,19 @@ static async Task StreamFileAsync(HttpContext context, string id, string generat
             {
                 var count = await RandomAccess.ReadAsync(file.Handle, buffer.AsMemory(0, (int)Math.Min(remaining, chunkSize)),
                     offset, token);
-                if (!file.Snapshot.IsAvailable || RandomAccess.GetLength(file.Handle) < snapshot.Length)
+                if (count == 0 || !file.Snapshot.IsAvailable || RandomAccess.GetLength(file.Handle) < snapshot.Length)
                 {
                     context.Abort();
                     return;
                 }
 
-                if (count > 0)
-                {
-                    await context.Response.Body.WriteAsync(buffer.AsMemory(0, count), token);
-                    await context.Response.Body.FlushAsync(token);
-                    offset += count;
-                    continue;
-                }
+                await context.Response.Body.WriteAsync(buffer.AsMemory(0, count), token);
+                await context.Response.Body.FlushAsync(token);
+                offset += count;
+                continue;
             }
 
-            await Task.Delay(delay, token);
+            await snapshot.Changed.WaitAsync(token);
         }
     }
     catch (OperationCanceledException) when (token.IsCancellationRequested)
