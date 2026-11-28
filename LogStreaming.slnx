@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LogStreaming.Protocol/LogStreaming.Protocol.csproj" />
+    <Project Path="src/LogStreaming.Source/LogStreaming.Source.csproj" />
+    <Project Path="src/LogStreaming.Receiver/LogStreaming.Receiver.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LogStreaming.Tests/LogStreaming.Tests.csproj" />
+  </Folder>
+</Solution>
