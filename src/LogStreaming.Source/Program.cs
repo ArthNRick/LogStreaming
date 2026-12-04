@@ -22,7 +22,7 @@ var app = builder.Build();
 
 app.Use(async (context, next) =>
 {
-    if (!context.Request.IsHttps &&
+    if (!settings.AllowRemoteHttp && !context.Request.IsHttps &&
         (!IsLoopback(context.Connection.LocalIpAddress) || !IsLoopback(context.Connection.RemoteIpAddress)))
     {
         context.Response.StatusCode = StatusCodes.Status403Forbidden;

@@ -19,7 +19,8 @@ var tests = new (string Name, Func<CancellationToken, Task> Run)[]
     ("Receiver replicates multiple files live and recovers durable offsets after both processes restart", ResumeReplicationAsync),
     ("Receiver resumes an interrupted HTTP/2 response at its last durable offset", ResumeInterruptedResponseAsync),
     ("Receiver rejects unsafe paths and continues replicating valid entries", RejectUnsafePathsAsync),
-    ("Source serves HTTP/2 over TLS without client credentials", TlsSmokeTest.RunAsync)
+    ("Source serves HTTP/2 over TLS without client credentials", TlsSmokeTest.RunAsync),
+    ("Source and receiver require opt-in for h2c on a non-loopback interface", ReplicateOverRemoteHttpAsync)
 };
 
 int failures = 0;
@@ -72,6 +73,58 @@ static async Task StreamOpenFileAsync(CancellationToken token)
     resumed.EnsureSuccessStatusCode();
     await using var resumedBody = await resumed.Content.ReadAsStreamAsync(token);
     await ExpectBytesAsync(resumedBody, second, token);
+}
+
+static async Task ReplicateOverRemoteHttpAsync(CancellationToken token)
+{
+    var hostAddress = TestHttp.FindNonLoopbackAddress();
+    if (hostAddress is null)
+    {
+        Console.WriteLine("Skipped non-loopback h2c checks because no active IPv4 network adapter was available.");
+        return;
+    }
+
+    using var folder = new TestDirectory();
+    var file = new SourceFile("lan", Path.Combine(folder.Root, "lan.log"), "apps/lan.log");
+    var backup = Path.Combine(folder.Root, "backup");
+    var sourceSettings = new Dictionary<string, string>
+    {
+        ["Kestrel__Endpoints__Replication__Url"] = new UriBuilder("http", hostAddress.ToString(), 0).Uri.AbsoluteUri,
+        ["Kestrel__Endpoints__Replication__Protocols"] = "Http2"
+    };
+    byte[] initial = [0, 18, 255];
+    byte[] appended = [33, 39, 11, 128];
+    await using var writer = OpenSharedWriter(file.Path);
+    await AppendAsync(writer, initial, token);
+
+    await using (var defaultSource = ChildProcess.StartSource(folder.Root, [file], sourceSettings))
+    {
+        var address = await defaultSource.GetAddressAsync(token);
+        Check(!address.IsLoopback, "The source did not bind to the requested non-loopback interface.");
+        using var client = TestHttp.CreateClient(address);
+        await ExpectStatusAsync(client, "/files", HttpStatusCode.Forbidden, token);
+        await ExpectStatusAsync(client, "/files/lan/generations/unknown/stream", HttpStatusCode.Forbidden, token);
+    }
+
+    sourceSettings["Source__AllowRemoteHttp"] = "true";
+    await using var source = ChildProcess.StartSource(folder.Root, [file], sourceSettings);
+    var lanAddress = await source.GetAddressAsync(token);
+    using var allowedClient = TestHttp.CreateClient(lanAddress);
+    var entry = await WaitForEntryAsync(allowedClient, entry => entry.Id == file.Id, token);
+
+    await using (var defaultReceiver = ChildProcess.StartReceiver(folder.Root, lanAddress, backup))
+    {
+        using var exitTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        exitTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var exitCode = await defaultReceiver.WaitForExitAsync(exitTimeout.Token);
+        Check(exitCode != 0 && defaultReceiver.Logs.Contains("Receiver:AllowRemoteHttp", StringComparison.Ordinal),
+            $"The receiver did not reject remote HTTP by default. {defaultReceiver.Logs}");
+    }
+
+    await using var receiver = ChildProcess.StartReceiver(folder.Root, lanAddress, backup, allowRemoteHttp: true);
+    await WaitForBackupAsync(receiver, backup, entry, initial, token);
+    await AppendAsync(writer, appended, token);
+    await WaitForBackupAsync(receiver, backup, entry, [.. initial, .. appended], token);
 }
 
 static async Task StreamFromNotificationAsync(CancellationToken token)

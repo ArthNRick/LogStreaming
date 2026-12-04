@@ -10,6 +10,7 @@ internal sealed class SourceSettings
     public int RetiredGenerationRetentionSeconds { get; init; } = 600;
     public int MaxRetiredGenerationsPerFile { get; init; } = 8;
     public string StateDirectory { get; init; } = ".logstreaming-source";
+    public bool AllowRemoteHttp { get; init; }
 
     public static SourceSettings Load(IConfiguration configuration)
     {

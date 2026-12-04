@@ -8,12 +8,18 @@ internal sealed record ReceiverOptions(Uri BaseUrl, string BackupRoot,
     public static ReceiverOptions Load(IConfiguration configuration)
     {
         var section = configuration.GetSection("Receiver");
+        var allowRemoteHttp = section.GetValue("AllowRemoteHttp", false);
         if (!Uri.TryCreate(section["BaseUrl"], UriKind.Absolute, out var baseUrl) ||
-            (baseUrl.Scheme != Uri.UriSchemeHttps && !(baseUrl.Scheme == Uri.UriSchemeHttp && baseUrl.IsLoopback)) ||
+            (baseUrl.Scheme != Uri.UriSchemeHttps && baseUrl.Scheme != Uri.UriSchemeHttp) ||
             baseUrl.AbsolutePath != "/" || !string.IsNullOrEmpty(baseUrl.UserInfo) ||
             !string.IsNullOrEmpty(baseUrl.Query) || !string.IsNullOrEmpty(baseUrl.Fragment))
         {
-            throw new InvalidOperationException("Receiver:BaseUrl must be an HTTPS origin URL, or an HTTP loopback origin URL for local use.");
+            throw new InvalidOperationException("Receiver:BaseUrl must be an absolute HTTP or HTTPS origin URL.");
+        }
+
+        if (baseUrl.Scheme == Uri.UriSchemeHttp && !baseUrl.IsLoopback && !allowRemoteHttp)
+        {
+            throw new InvalidOperationException("Remote HTTP requires Receiver:AllowRemoteHttp=true.");
         }
 
         var backupRoot = section["BackupRoot"];

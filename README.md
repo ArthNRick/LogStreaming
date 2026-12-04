@@ -50,7 +50,7 @@ A origem usa `FileSystemWatcher` para verificar os arquivos quando recebe notifi
 
 O receptor atualiza o catálogo a cada 500 ms por padrão, configurável em `Receiver__PollIntervalMilliseconds`. Ele acompanha até 64 gerações ativas em paralelo, além de uma vaga para transferir gerações encerradas. Se o catálogo exceder esse limite, ajuste `Receiver__MaxConcurrentStreams`.
 
-O endpoint de desenvolvimento usa HTTP/2 sem TLS em `127.0.0.1:5080`. Para conectar duas máquinas, configure os endpoints do Kestrel na origem:
+O endpoint de desenvolvimento usa HTTP/2 sem TLS em `127.0.0.1:5080`. Para conectar duas máquinas com HTTPS, configure os endpoints do Kestrel na origem:
 
 ```text
 Kestrel__Endpoints__Replication__Url=https://0.0.0.0:5080
@@ -60,6 +60,29 @@ Kestrel__Endpoints__Replication__Certificate__Password=<segredo>
 ```
 
 Use em `Receiver__BaseUrl` um endereço HTTPS cujo nome corresponda ao certificado confiável no receptor. Guarde a senha do PFX entre os segredos do ambiente de execução. Qualquer cliente que consiga alcançar o endpoint pode consultar o catálogo e ler os arquivos configurados. Com proxy, configure HTTP/2 até o Kestrel e verifique o buffering e os timeouts de respostas persistentes.
+
+### HTTP/2 sem TLS na rede local
+
+Para usar `h2c` entre dois servidores, habilite `AllowRemoteHttp` em ambos. No exemplo, `192.168.10.20` é o IP de A na rede de replicação. Use o IP real e mantenha também a lista de arquivos e o diretório de backup configurados conforme o exemplo local.
+
+Na origem A, configure o endpoint HTTP.
+
+```powershell
+$env:Source__AllowRemoteHttp = 'true'
+$env:Kestrel__Endpoints__Replication__Url = 'http://192.168.10.20:5080'
+$env:Kestrel__Endpoints__Replication__Protocols = 'Http2'
+dotnet run --project src/LogStreaming.Source
+```
+
+No receptor B, configure a URL da origem.
+
+```powershell
+$env:Receiver__AllowRemoteHttp = 'true'
+$env:Receiver__BaseUrl = 'http://192.168.10.20:5080'
+dotnet run --project src/LogStreaming.Receiver
+```
+
+O tráfego desse endpoint segue em texto claro. Use uma rede isolada ou protegida por IPsec e restrinja no firewall de A a porta de replicação ao IP de B. Se houver proxy HTTP nas variáveis de ambiente de B, inclua o endereço de A em `NO_PROXY` para conectar direto.
 
 ## Testar
 

@@ -1,7 +1,5 @@
 using System.Net;
-using System.Net.NetworkInformation;
 using System.Net.Security;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -14,12 +12,7 @@ internal static class TlsSmokeTest
         await File.WriteAllBytesAsync(sourcePath, [0, 42, 255], cancellationToken);
 
         // A non-loopback address exercises the same HTTPS access policy as another machine.
-        var hostAddress = NetworkInterface.GetAllNetworkInterfaces()
-            .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
-            .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
-            .Select(unicast => unicast.Address)
-            .FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address))
-            ?? IPAddress.Loopback;
+        var hostAddress = TestHttp.FindNonLoopbackAddress() ?? IPAddress.Loopback;
 
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=LogStreaming Test", key, HashAlgorithmName.SHA256,

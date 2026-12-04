@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 
 internal sealed class TestDirectory : IDisposable
 {
@@ -39,6 +41,8 @@ internal sealed class ChildProcess : IAsyncDisposable
         start.ArgumentList.Add(dll);
         start.Environment["ASPNETCORE_ENVIRONMENT"] = "Production";
         start.Environment["DOTNET_ENVIRONMENT"] = "Production";
+        start.Environment.Remove("Source__AllowRemoteHttp");
+        start.Environment.Remove("Receiver__AllowRemoteHttp");
         foreach (var (key, value) in settings)
         {
             start.Environment[key] = value;
@@ -84,14 +88,19 @@ internal sealed class ChildProcess : IAsyncDisposable
         return new ChildProcess("Source", workingDirectory, settings);
     }
 
-    public static ChildProcess StartReceiver(string workingDirectory, Uri baseAddress, string backupRoot)
+    public static ChildProcess StartReceiver(string workingDirectory, Uri baseAddress, string backupRoot,
+        bool allowRemoteHttp = false)
     {
         var settings = new Dictionary<string, string>
         {
             ["Receiver__BaseUrl"] = baseAddress.AbsoluteUri,
             ["Receiver__BackupRoot"] = backupRoot,
-            ["Receiver__PollIntervalMilliseconds"] = "30"
+            ["Receiver__PollIntervalMilliseconds"] = "30",
+            ["NO_PROXY"] = baseAddress.Host
         };
+        if (allowRemoteHttp)
+            settings["Receiver__AllowRemoteHttp"] = "true";
+
         return new ChildProcess("Receiver", workingDirectory, settings);
     }
 
@@ -105,6 +114,12 @@ internal sealed class ChildProcess : IAsyncDisposable
 
         cancellationToken.ThrowIfCancellationRequested();
         throw new InvalidOperationException($"Source exited before listening (code {process.ExitCode}).{Environment.NewLine}{Logs}");
+    }
+
+    public async Task<int> WaitForExitAsync(CancellationToken cancellationToken)
+    {
+        await process.WaitForExitAsync(cancellationToken);
+        return process.ExitCode;
     }
 
     public string Logs => string.Join(Environment.NewLine, output);
@@ -167,7 +182,13 @@ internal sealed class ChildProcess : IAsyncDisposable
 
 internal static class TestHttp
 {
-    public static HttpClient CreateClient(Uri address) => new()
+    public static IPAddress? FindNonLoopbackAddress() => NetworkInterface.GetAllNetworkInterfaces()
+        .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
+        .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
+        .Select(unicast => unicast.Address)
+        .FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address));
+
+    public static HttpClient CreateClient(Uri address) => new(new SocketsHttpHandler { UseProxy = false })
     {
         BaseAddress = address,
         DefaultRequestVersion = HttpVersion.Version20,
