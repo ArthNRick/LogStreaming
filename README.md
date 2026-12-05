@@ -6,7 +6,7 @@ Replicação contínua de arquivos binários com .NET 10. A origem acompanha uma
 
 Requer o SDK do .NET 10. A origem roda no Windows. O exemplo usa duas sessões PowerShell no diretório do repositório e configura os dois processos por `appsettings.json`.
 
-Na origem, edite `src/LogStreaming.Source/appsettings.json`. Use o caminho absoluto do arquivo em `Path` e defina um `Id` e um `RelativePath` únicos para cada item de `Files`.
+O arquivo `src/LogStreaming.Source/appsettings.json` já vem com a configuração abaixo. Para replicar seus próprios arquivos, use o caminho absoluto em `Path` e defina um `Id` e um `RelativePath` únicos para cada item de `Files`.
 
 ```json
 {
@@ -31,7 +31,7 @@ Add-Content -LiteralPath $inputFile -Value 'Primeira linha'
 dotnet run --project src/LogStreaming.Source
 ```
 
-Edite `src/LogStreaming.Receiver/appsettings.json` com o endereço da origem e um diretório absoluto de backup. Use uma raiz de backup exclusiva por instância receptora.
+O arquivo `src/LogStreaming.Receiver/appsettings.json` já aponta para a origem local. Para usar outro ambiente, ajuste o endereço da origem e o caminho absoluto do diretório de backup. Use uma raiz de backup exclusiva por instância receptora.
 
 ```json
 {
